@@ -1,0 +1,47 @@
+name: Resolve VPS RAM Issue
+on:
+  workflow_dispatch:
+    inputs:
+      swap_size_gb:
+        description: "Swapfile size (GB, 0 to skip)"
+        required: true
+        default: "4"
+      clear_cache:
+        description: "Clear pagecache/dentries/inodes (true/false)"
+        required: true
+        default: "true"
+
+jobs:
+  resolve-ram:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check memory and OOM history
+        run: |
+          free -h
+          swapon --show || true
+          ps -eo pid,ppid,cmd,%mem,rss --sort=-rss | head -n 12
+          sudo dmesg -T 2>/dev/null | grep -iE "oom|killed process" | tail -n 15 || true
+
+      - name: Configure swapfile if requested
+        env:
+          SWAP_GB: ${{ github.event.inputs.swap_size_gb }}
+        run: |
+          set -e
+          if [ "$SWAP_GB" -gt 0 ] && ! swapon --show | grep -q "/swapfile"; then
+            sudo fallocate -l "${SWAP_GB}G" /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1G count="$SWAP_GB"
+            sudo chmod 600 /swapfile
+            sudo mkswap /swapfile
+            sudo swapon /swapfile
+          fi
+          swapon --show || true
+
+      - name: Clean memory caches and verify
+        env:
+          CLEAR_CACHE: ${{ github.event.inputs.clear_cache }}
+        run: |
+          set -e
+          if [ "$CLEAR_CACHE" = "true" ]; then
+            sync
+            echo 3 | sudo tee /proc/sys/vm/drop_caches >/dev/null || true
+          fi
+          free -h
